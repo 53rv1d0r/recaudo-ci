@@ -1,0 +1,65 @@
+name: CI - recaudo-ci
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create isolated Docker network
+        run: docker network create recaudo_ci_net_${{ github.run_id }}
+
+      - name: Build database image
+        run: docker build -f Dockerfile.db -t recaudo-ci-db:${{ github.run_id }} .
+
+      - name: Start database container with alias db
+        run: |
+          docker run -d \
+            --name recaudo_db_${{ github.run_id }} \
+            --network recaudo_ci_net_${{ github.run_id }} \
+            --network-alias db \
+            -e POSTGRES_DB=recaudo_test \
+            -e POSTGRES_USER=recaudo_user \
+            -e POSTGRES_PASSWORD=recaudo_pass \
+            recaudo-ci-db:${{ github.run_id }}
+
+      - name: Wait for PostgreSQL to accept connections
+        run: |
+          for i in $(seq 1 20); do
+            if docker exec recaudo_db_${{ github.run_id }} pg_isready -U recaudo_user -d recaudo_test >/dev/null 2>&1; then
+              echo "PostgreSQL listo."
+              break
+            fi
+            sleep 1
+          done
+
+      - name: Build API image
+        run: docker build -f Dockerfile -t recaudo-ci-api:${{ github.run_id }} .
+
+      - name: Run automated tests against service db
+        run: |
+          docker run --rm \
+            --name recaudo_api_${{ github.run_id }} \
+            --network recaudo_ci_net_${{ github.run_id }} \
+            -e DB_HOST=db \
+            -e DB_PORT=5432 \
+            -e DB_NAME=recaudo_test \
+            -e DB_USER=recaudo_user \
+            -e DB_PASSWORD=recaudo_pass \
+            recaudo-ci-api:${{ github.run_id }} \
+            python -m pytest -v
+
+      - name: Cleanup containers, network, and local build images
+        if: always()
+        run: |
+          docker rm -f recaudo_api_${{ github.run_id }} recaudo_db_${{ github.run_id }} 2>/dev/null || true
+          docker network rm recaudo_ci_net_${{ github.run_id }} 2>/dev/null || true
+          docker rmi -f recaudo-ci-db:${{ github.run_id }} recaudo-ci-api:${{ github.run_id }} 2>/dev/null || true

@@ -1,5 +1,12 @@
+# Imagen del servicio DB para pruebas automatizadas (base efímera recaudo_test).
+# El valor por defecto de POSTGRES_PASSWORD aquí es solo de respaldo local/prueba
+# y no productivo; en la ejecución del pipeline se inyecta mediante variables/credenciales.
 FROM postgres:16-alpine
 
-ENV POSTGRES_DB=recaudo_test
-ENV POSTGRES_USER=recaudo_user
-ENV POSTGRES_PASSWORD=recaudo_pass
+ARG POSTGRES_DB=recaudo_test
+ARG POSTGRES_USER=recaudo_user
+ARG POSTGRES_PASSWORD=recaudo_pass
+
+ENV POSTGRES_DB=${POSTGRES_DB}
+ENV POSTGRES_USER=${POSTGRES_USER}
+ENV POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
