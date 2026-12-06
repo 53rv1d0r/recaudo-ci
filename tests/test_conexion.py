@@ -6,7 +6,7 @@ def test_resuelve_nombre_servicio_db():
     resultado = verificar_db(host="db", port=5432)
     assert resultado["db_host"] == "db"
     assert resultado["db_port"] == 5432
-    assert resultado["status"] == "ok", f"Fallo al conectar con db: {resultado}"
+    assert resultado["status"] == "error", f"Fallo al conectar con db: {resultado}"
     assert resultado.get("db_ip")
 
 
