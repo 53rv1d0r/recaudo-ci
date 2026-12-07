@@ -1,0 +1,90 @@
+version: 2.1
+
+executors:
+  docker-runner:
+    docker:
+      - image: cimg/base:current
+    resource_class: medium
+
+jobs:
+  build-test-and-publish:
+    executor: docker-runner
+    steps:
+      - checkout
+
+      - setup_remote_docker:
+          docker_layer_caching: true
+
+      - run:
+          name: Crear red aislada y construir imágenes
+          command: |
+            set -e
+            docker network create recaudo_ci_net
+            docker build -f Dockerfile.db \
+              --build-arg POSTGRES_DB=${POSTGRES_DB:-recaudo_test} \
+              --build-arg POSTGRES_USER=${POSTGRES_USER:-recaudo_user} \
+              --build-arg POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-recaudo_pass} \
+              -t recaudo-ci-db:test .
+            docker build -f Dockerfile -t recaudo-ci-api:test .
+
+      - run:
+          name: Levantar DB efímera y ejecutar pruebas automatizadas
+          command: |
+            set -e
+            docker run -d --name recaudo_db_ci \
+              --network recaudo_ci_net \
+              --network-alias db \
+              -e POSTGRES_DB=${POSTGRES_DB:-recaudo_test} \
+              -e POSTGRES_USER=${POSTGRES_USER:-recaudo_user} \
+              -e POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-recaudo_pass} \
+              recaudo-ci-db:test
+
+            for i in $(seq 1 30); do
+              if docker exec recaudo_db_ci pg_isready -U ${POSTGRES_USER:-recaudo_user} -d ${POSTGRES_DB:-recaudo_test} >/dev/null 2>&1; then
+                echo "PostgreSQL listo"
+                break
+              fi
+              sleep 1
+            done
+
+            docker run --rm \
+              --network recaudo_ci_net \
+              -e DB_HOST=db \
+              -e DB_PORT=5432 \
+              -e POSTGRES_DB=${POSTGRES_DB:-recaudo_test} \
+              -e POSTGRES_USER=${POSTGRES_USER:-recaudo_user} \
+              -e POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-recaudo_pass} \
+              recaudo-ci-api:test \
+              pytest -v
+
+      - run:
+          name: Publicar imagen en GitHub Container Registry (main)
+          when: on_success
+          command: |
+            set -e
+            if [ "${CIRCLE_BRANCH}" = "main" ]; then
+              echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USERNAME:-53rv1d0r}" --password-stdin
+              docker tag recaudo-ci-api:test ghcr.io/53rv1d0r/recaudo-ci-api:latest
+              docker tag recaudo-ci-api:test ghcr.io/53rv1d0r/recaudo-ci-api:${CIRCLE_SHA1:0:7}
+              docker push ghcr.io/53rv1d0r/recaudo-ci-api:latest
+              docker push ghcr.io/53rv1d0r/recaudo-ci-api:${CIRCLE_SHA1:0:7}
+            else
+              echo "Rama ${CIRCLE_BRANCH}: se omite publicación en GHCR (solo main)."
+            fi
+
+      - run:
+          name: Limpiar contenedores, red e imágenes temporales
+          when: always
+          command: |
+            docker rm -f recaudo_db_ci 2>/dev/null || true
+            docker network rm recaudo_ci_net 2>/dev/null || true
+            docker rmi -f recaudo-ci-db:test recaudo-ci-api:test \
+              ghcr.io/53rv1d0r/recaudo-ci-api:latest \
+              ghcr.io/53rv1d0r/recaudo-ci-api:${CIRCLE_SHA1:0:7} 2>/dev/null || true
+
+workflows:
+  ci-cd:
+    jobs:
+      - build-test-and-publish:
+          context:
+            - ghcr-credentials
